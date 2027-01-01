@@ -1,4 +1,4 @@
-import { SKIP, PALETTE, dayKey, addDays, diffDays, newId, isDone, status, ranked, setAnswer, initialState, parseBackup } from './logic.js';
+import { SKIP, PALETTE, dayKey, addDays, diffDays, newId, isDone, isSunday, isAsked, status, ranked, setAnswer, initialState, parseBackup, mergeBackup } from './logic.js';
 
 const STORE = 'abitudini.v1';
 const $ = (id) => document.getElementById(id);
@@ -60,13 +60,14 @@ function save() {
 const longDate = (k) => { const [, m, d] = k.split('-').map(Number); return `${d} ${MONTHS[m - 1]}`; };
 const weekday = (k) => new Date(`${k}T12:00`).toLocaleDateString('it-IT', { weekday: 'long' });
 const dayName = (k) => { const n = diffDays(k, dayKey()); return n === 0 ? 'Oggi' : n === 1 ? 'Ieri' : `${weekday(k)} ${longDate(k)}`; };
-const freqText = ({ type, n }) => type === 'week' ? (n === 1 ? '1 volta a settimana' : `${n} volte a settimana`) : n === 1 ? 'ogni giorno' : `ogni ${n} giorni`;
+const monthName = (m) => { const [y, n] = m.split('-').map(Number); return `${MONTHS[n - 1]}${y === new Date().getFullYear() ? '' : ` ${y}`}`; };
+const freqText = ({ type, n }) => type === 'sunday' ? 'ogni domenica' : type === 'week' ? (n === 1 ? '1 volta a settimana' : `${n} volte a settimana`) : n === 1 ? 'ogni giorno' : `ogni ${n} giorni`;
 const lastText = (st) => {
   if (!st.last) return 'Ancora mai';
   const n = diffDays(st.last, dayKey());
   return n === 0 ? 'Fatto oggi' : n === 1 ? 'Ultima volta ieri' : `Ultima volta ${n} giorni fa`;
 };
-const levelText = (st) => st.level === 0 ? 'In pari' : st.level === 2 ? 'Trascurata' : st.answeredToday ? 'Riprendi domani' : 'Tocca oggi';
+const levelText = (st) => st.level === 0 ? 'In pari' : st.level === 2 ? 'Trascurata' : st.due === false ? 'Da riprendere' : st.answeredToday ? 'Riprendi domani' : 'Tocca oggi';
 
 // ---------- Finestre ----------
 let toastTimer;
@@ -76,16 +77,21 @@ function toast(msg) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => $('toast').classList.remove('on'), 3500);
 }
-function ask(title, body, ok) {
+/** Restituisce 'ok', 'alt' (se c'è una seconda scelta) oppure '' se si annulla. */
+function ask(title, body, ok, alt) {
   const box = $('ask');
   return new Promise((resolve) => {
     box.replaceChildren(
       h('h2', {}, title), h('p', {}, body),
-      h('div', { class: 'row' },
-        h('button', { class: 'btn quiet', onclick: () => box.close('') }, 'Annulla'),
-        h('button', { class: 'btn', onclick: () => box.close('ok') }, ok)));
+      alt ? h('div', { class: 'stack' },
+        h('button', { class: 'btn', onclick: () => box.close('ok') }, ok),
+        h('button', { class: 'btn quiet', onclick: () => box.close('alt') }, alt),
+        h('button', { class: 'link', onclick: () => box.close('') }, 'Annulla'))
+        : h('div', { class: 'row' },
+          h('button', { class: 'btn quiet', onclick: () => box.close('') }, 'Annulla'),
+          h('button', { class: 'btn', onclick: () => box.close('ok') }, ok)));
     box.returnValue = '';
-    box.addEventListener('close', () => resolve(box.returnValue === 'ok'), { once: true });
+    box.addEventListener('close', () => resolve(box.returnValue), { once: true });
     box.showModal();
   });
 }
@@ -108,19 +114,22 @@ const sheetHead = (title, right, close = 'Chiudi') => h('header', { class: 'shee
 function viewToday() {
   const today = dayKey();
   const list = ranked(state, today);
-  const todo = list.filter(({ st }) => !st.answeredToday).length;
+  const asked = list.filter(({ habit }) => isAsked(habit, today));
+  const todo = asked.filter(({ st }) => !st.answeredToday).length;
+  const focus = list.filter(({ habit }) => habit.month && habit.phrase);
   const worst = list.find(({ st }) => st.level === 2);
 
   return [
     h('header', { class: 'top' }, h('p', {}, weekday(today)), h('h1', {}, longDate(today))),
     storageBroken && h('p', { class: 'note' }, 'I dati salvati non erano leggibili. Ne ho tenuto una copia e sono ripartito dagli esempi: se hai un backup, importalo da Abitudini.'),
     installNote(),
-    list.length > 0 && h('button', { class: `hero${todo ? '' : ' done'}`, onclick: () => checkin(today) },
+    ...focus.map(({ habit }) => h('section', { class: 'focus' }, h('p', {}, `Focus di ${monthName(habit.month)}`), h('h2', {}, habit.phrase))),
+    asked.length > 0 && h('button', { class: `hero${todo ? '' : ' done'}`, onclick: () => checkin(today) },
       h('span', { class: 'hero-text' },
         h('strong', {}, todo ? 'Com\'è andata oggi?' : 'Check-in completato'),
-        h('span', {}, !todo ? 'Tocca per rivedere le risposte' : todo === list.length ? `${todo === 1 ? 'Una domanda' : `${todo} domande`}, pochi secondi` : todo === 1 ? 'Manca una risposta' : `Mancano ${todo} risposte`)),
+        h('span', {}, !todo ? 'Tocca per rivedere le risposte' : todo === asked.length ? `${todo === 1 ? 'Una domanda' : `${todo} domande`}, pochi secondi` : todo === 1 ? 'Manca una risposta' : `Mancano ${todo} risposte`)),
       h('span', { class: 'hero-go' }, icon(todo ? 'next' : 'check')),
-      todo > 0 && steps(list.length, list.length - todo)),
+      todo > 0 && steps(asked.length, asked.length - todo)),
     worst && h('section', { class: 'nudge' },
       h('p', {}, 'Riparti da qui'),
       h('h2', {}, worst.habit.name),
@@ -162,15 +171,18 @@ function ring(st, today) {
     svg('svg', { viewBox: '0 0 56 56' }, svg('circle', { cx: 28, cy: 28, r: 24, class: 'track' }), ...(st.charge > 0 ? [arc] : [])),
     h('b', {}, days === 0 ? icon('check') : days == null ? '–' : `${days}g`));
 }
+/** Ultimi 7 giorni, oppure ultime 7 domeniche per le domande settimanali. */
 const week = (habit, today) => h('span', { class: 'week', 'aria-hidden': 'true' }, [6, 5, 4, 3, 2, 1, 0].map((n) => {
-  const a = state.answers[addDays(today, -n)]?.[habit.id];
+  const sundays = habit.freq.type === 'sunday';
+  const sinceSunday = new Date(`${today}T12:00`).getDay();
+  const a = state.answers[addDays(today, sundays ? -sinceSunday - n * 7 : -n)]?.[habit.id];
   const o = habit.options.find((y) => y.id === a);
   return h('i', { class: `dot${o ? ' on' : a === SKIP ? ' skip' : ''}`, vars: o && { '--o': paint(o.color) } });
 }));
 
 // ---------- Check-in ----------
 function checkin(day, index) {
-  const habits = state.habits.filter((x) => !x.paused);
+  const habits = state.habits.filter((x) => isAsked(x, day));
   const today = dayKey();
   if (index == null) {
     index = habits.findIndex((x) => !state.answers[day]?.[x.id]);
@@ -239,7 +251,7 @@ function viewHistory() {
       const label = o ? o.label : a === SKIP ? 'non previsto' : 'senza risposta';
       cells.push(h('button', {
         class: `cell${o ? ' on' : a === SKIP ? ' skip' : ''}${k === today ? ' today' : ''}`,
-        vars: o && { '--o': paint(o.color) }, disabled: k > today, 'aria-label': `${longDate(k)}: ${label}`,
+        vars: o && { '--o': paint(o.color) }, disabled: k > today || (habit.freq.type === 'sunday' && !isSunday(k) && !a), 'aria-label': `${longDate(k)}: ${label}`,
         onclick: () => editDay(habit, k),
       }));
     }
@@ -276,7 +288,7 @@ function viewManage() {
   return [
     h('header', { class: 'top' }, h('h1', {}, 'Abitudini')),
     h('ul', { class: 'card manage' }, state.habits.map((x) => h('li', {},
-      h('button', { onclick: () => editHabit(x) }, h('span', { class: 'manage-main' }, h('strong', {}, x.name), h('span', { class: 'sub' }, x.paused ? 'In pausa' : freqText(x.freq))),
+      h('button', { onclick: () => editHabit(x) }, h('span', { class: 'manage-main' }, h('strong', {}, x.name), h('span', { class: 'sub' }, [x.paused ? 'In pausa' : freqText(x.freq), x.month && `focus di ${monthName(x.month)}${x.month < dayKey().slice(0, 7) ? ', concluso' : ''}`].filter(Boolean).join(', '))),
         h('span', { class: 'week', 'aria-hidden': 'true' }, x.options.filter((o) => !o.archived).map((o) => h('i', { class: 'dot on', vars: { '--o': paint(o.color) } }))), icon('next'))))),
     state.habits.length > 0 && h('p', { class: 'hint' }, 'Tocca un\'abitudine per modificarla, metterla in pausa o rimuoverla.'),
     h('button', { class: 'btn wide', onclick: () => editHabit(null) }, icon('plus'), 'Nuova abitudine'),
@@ -307,11 +319,18 @@ async function importData(e) {
   let next;
   try { next = parseBackup(await file.text()); } catch { toast('Questo file non è un backup di Abitudini.'); return; }
   const days = Object.keys(next.answers).length;
-  if (!await ask('Sostituire i dati?', `Il backup contiene ${next.habits.length} abitudini e ${days} giorni di risposte. Prende il posto di tutto quello che c'è ora.`, 'Sostituisci')) return;
+  const mode = await ask('Importare il file?', `Contiene ${next.habits.length} abitudini e ${days} giorni di risposte. "Aggiungi" non tocca quello che hai già. "Sostituisci tutto" cancella prima abitudini e risposte attuali.`, 'Aggiungi', 'Sostituisci tutto');
+  if (!mode) return;
+  const mine = Object.keys(state.answers).length;
+  if (mode === 'alt' && mine && !await ask('Confermi la sostituzione?', `${mine === 1 ? 'Perderai 1 giorno' : `Perderai ${mine} giorni`} di risposte che hai già dato.`, 'Sostituisci')) return;
   // Le abitudini mai usate partono da oggi, non dal giorno in cui è stato creato il file.
   const used = new Set(Object.values(next.answers).flatMap(Object.keys));
   for (const x of next.habits) if (!used.has(x.id)) x.since = dayKey();
-  state = next; storageBroken = false; save(); render(); toast('Backup importato.');
+  const before = state.habits.length;
+  state = mode === 'ok' ? mergeBackup(state, next) : next;
+  storageBroken = false; save(); render();
+  const added = state.habits.length - before;
+  toast(mode === 'alt' ? 'Dati sostituiti.' : added ? `Abitudini aggiunte: ${added}.` : 'Nessuna abitudine nuova: le avevi già tutte.');
 }
 
 function editHabit(original) {
@@ -324,16 +343,39 @@ function editHabit(original) {
 
   const freqBox = h('div', { class: 'card freq' });
   const drawFreq = () => {
-    const f = draft.freq, max = f.type === 'week' ? 7 : 60;
+    const f = draft.freq, maxOf = { every: 60, week: 7, sunday: 1 }, max = maxOf[f.type];
     const step = (d) => { f.n = Math.min(max, Math.max(1, f.n + d)); drawFreq(); };
     freqBox.replaceChildren(
-      h('div', { class: 'seg' }, [['every', 'Ogni tot giorni'], ['week', 'Volte a settimana']].map(([t, l]) =>
-        h('button', { 'aria-pressed': String(f.type === t), onclick: () => { f.type = t; f.n = Math.min(f.n, t === 'week' ? 7 : 60); drawFreq(); } }, l))),
-      h('div', { class: 'stepper' },
+      h('div', { class: 'seg' }, [['every', 'Giorni'], ['week', 'Settimana'], ['sunday', 'Domenica']].map(([t, l]) =>
+        h('button', { 'aria-pressed': String(f.type === t), onclick: () => { f.type = t; f.n = Math.min(f.n, maxOf[t]); drawFreq(); } }, l))),
+      f.type === 'sunday' ? h('p', { class: 'sub' }, 'La domanda compare solo nel check-in della domenica.') : h('div', { class: 'stepper' },
         h('button', { 'aria-label': 'Meno', disabled: f.n <= 1, onclick: () => step(-1) }, icon('minus')), h('strong', {}, freqText(f)),
         h('button', { 'aria-label': 'Più', disabled: f.n >= max, onclick: () => step(1) }, icon('plus'))));
   };
   drawFreq();
+
+  const focusBox = h('div', { class: 'card freq' });
+  const thisMonth = dayKey().slice(0, 7);
+  const drawFocus = () => {
+    const shift = (d) => {
+      const [y, m] = draft.month.split('-').map(Number), t = y * 12 + m - 1 + d;
+      draft.month = `${Math.floor(t / 12)}-${String(t % 12 + 1).padStart(2, '0')}`;
+      drawFocus();
+    };
+    focusBox.replaceChildren(
+      h('label', { class: 'check' }, h('span', {}, 'Chiedila solo per un mese'), h('input', { type: 'checkbox', role: 'switch', checked: !!draft.month, onchange: (e) => {
+        if (e.target.checked) { draft.month = thisMonth; draft.phrase ??= ''; } else { delete draft.month; delete draft.phrase; }
+        drawFocus();
+      } })),
+      ...(draft.month ? [
+        h('div', { class: 'stepper' },
+          h('button', { 'aria-label': 'Mese precedente', disabled: draft.month <= thisMonth, onclick: () => shift(-1) }, icon('prev')), h('strong', {}, monthName(draft.month)),
+          h('button', { 'aria-label': 'Mese successivo', onclick: () => shift(1) }, icon('next'))),
+        h('label', { class: 'field' }, h('span', {}, 'Frase da rileggere in Oggi (facoltativa)'),
+          h('textarea', { rows: 2, maxlength: 160, placeholder: 'Una cosa alla volta.', value: draft.phrase, oninput: (e) => { draft.phrase = e.target.value; } })),
+      ] : []));
+  };
+  drawFocus();
 
   const optBox = h('div', { class: 'card opts' });
   let openColor = null;
@@ -364,6 +406,7 @@ function editHabit(original) {
   const submit = () => {
     const live = draft.options.filter((o) => !o.archived);
     for (const k of ['name', 'question', 'tiny']) draft[k] = draft[k].trim();
+    if (draft.month) draft.phrase = draft.phrase.trim();
     live.forEach((o) => { o.label = o.label.trim(); });
     error.textContent = !draft.name ? 'Dai un nome all\'abitudine.'
       : !draft.question ? 'Scrivi la domanda del check-in.'
@@ -391,7 +434,7 @@ function editHabit(original) {
     h('div', { class: 'form' }, error,
       h('section', { class: 'card fields' }, field('Nome', 'name', 'Lettura'), field('Domanda del check-in', 'question', 'Quanto hai letto oggi?'),
       field('Il minimo per ricominciare (facoltativo)', 'tiny', 'bastano due pagine')),
-      h('h3', {}, 'Quanto spesso'), freqBox, h('h3', {}, 'Risposte'), optBox,
+      h('h3', {}, 'Quanto spesso'), freqBox, h('h3', {}, 'Focus del mese'), focusBox, h('h3', {}, 'Risposte'), optBox,
       original && h('div', { class: 'row end' },
         h('button', { class: 'btn quiet', onclick: togglePause }, original.paused ? 'Riprendi' : 'Metti in pausa'),
         h('button', { class: 'btn quiet danger', onclick: remove }, 'Rimuovi'))));

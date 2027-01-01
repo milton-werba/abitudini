@@ -13,6 +13,12 @@ export const diffDays = (a, b) => Math.round((toUTC(b) - toUTC(a)) / 864e5);
 export const addDays = (k, n) => new Date(toUTC(k) + n * 864e5).toISOString().slice(0, 10);
 export const newId = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 
+export const isSunday = (k) => new Date(toUTC(k)).getUTCDay() === 0;
+/** Attiva in quel giorno: non in pausa e, se è un focus, nel suo mese. */
+export const isActive = (habit, day) => !habit.paused && (!habit.month || day.startsWith(habit.month));
+/** Da chiedere nel check-in di quel giorno: le domande settimanali solo la domenica. */
+export const isAsked = (habit, day) => isActive(habit, day) && (habit.freq.type !== 'sunday' || isSunday(day));
+
 export const isDone = (habit, answer) => !!habit.options.find((o) => o.id === answer)?.done;
 
 /** Stato di un'abitudine: level 0 = in pari, 1 = tocca oggi, 2 = trascurata. */
@@ -23,7 +29,9 @@ export function status(habit, answers, today) {
     if (day <= today && (!last || day > last) && isDone(habit, get(day))) last = day;
   }
   // Un'abitudine nuova o ripresa parte come se fosse stata fatta il giorno prima.
-  const dayZero = addDays(habit.since, -1);
+  // Un focus preparato in anticipo parte dall'inizio del suo mese.
+  const monthStart = habit.month ? `${habit.month}-01` : '';
+  const dayZero = addDays(monthStart > habit.since ? monthStart : habit.since, -1);
   const base = last && last > dayZero ? last : dayZero;
 
   let skipped = 0, unanswered = 0;
@@ -36,6 +44,21 @@ export function status(habit, answers, today) {
   const elapsed = Math.max(0, diffDays(base, today) - skipped);
   const out = { last, unanswered, answeredToday: get(today) ?? null };
 
+  if (habit.freq.type === 'sunday') {
+    // Conta le domeniche di fila senza un "fatto"; "non previsto" non conta.
+    let d = today;
+    while (!isSunday(d)) d = addDays(d, -1);
+    let missed = 0;
+    const due = d === today && !get(today);
+    if (due) d = addDays(d, -7);
+    for (; d > dayZero; d = addDays(d, -7)) {
+      const a = get(d);
+      if (isDone(habit, a)) break;
+      if (a !== SKIP) missed++;
+    }
+    const level = missed >= 2 ? 2 : missed || due ? 1 : 0;
+    return { ...out, level, due, charge: [1, 0.5, 0][level], pressure: missed + (due ? 0.5 : 0) };
+  }
   if (habit.freq.type === 'week') {
     const n = habit.freq.n;
     let count = 0, active = 0;
@@ -58,7 +81,7 @@ export function status(habit, answers, today) {
 /** Abitudini attive, dalla più trascurata. */
 export function ranked(state, today) {
   return state.habits
-    .filter((h) => !h.paused)
+    .filter((h) => isActive(h, today))
     .map((habit) => ({ habit, st: status(habit, state.answers, today) }))
     .sort((a, b) => b.st.level - a.st.level || b.st.pressure - a.st.pressure);
 }
@@ -97,11 +120,12 @@ export function parseBackup(text) {
   if (raw?.version !== 1 || !Array.isArray(raw.habits) || !raw.answers || typeof raw.answers !== 'object') bad();
   const habits = raw.habits.map((h) => {
     const n = h?.freq?.n;
-    const week = h?.freq?.type === 'week';
-    if (!Number.isInteger(n) || n < 1 || n > (week ? 7 : 60) || !Array.isArray(h.options) || !h.options.length || !isDay(h.since)) bad();
+    const type = ['week', 'sunday'].includes(h?.freq?.type) ? h.freq.type : 'every';
+    if (!Number.isInteger(n) || n < 1 || n > { every: 60, week: 7, sunday: 1 }[type] || !Array.isArray(h.options) || !h.options.length || !isDay(h.since)) bad();
     return {
       id: str(h.id), name: str(h.name), question: str(h.question), tiny: str(h.tiny ?? ''),
-      freq: { type: week ? 'week' : 'every', n }, since: h.since, paused: !!h.paused,
+      freq: { type, n }, since: h.since, paused: !!h.paused,
+      ...(/^\d{4}-(0[1-9]|1[0-2])$/.test(h.month) ? { month: h.month, phrase: str(h.phrase ?? '') } : {}),
       options: h.options.map((o) => ({
         id: str(o?.id), label: str(o.label), color: PALETTE[OLD_COLORS[o.color]] ?? (/^#[0-9a-f]{6}$/i.test(o.color) ? o.color : PALETTE[4]),
         done: !!o.done, ...(o.archived ? { archived: true } : {}),
@@ -115,4 +139,18 @@ export function parseBackup(text) {
     for (const [id, a] of Object.entries(row)) if (byId.get(id)?.has(a)) setAnswer(state, day, id, a);
   }
   return state;
+}
+
+/** Aggiunge un backup ai dati presenti. In caso di conflitto vince sempre ciò che c'è già. */
+export function mergeBackup(state, incoming) {
+  const merged = structuredClone(state);
+  const known = new Set(merged.habits.map((h) => h.id));
+  merged.habits.push(...structuredClone(incoming.habits.filter((h) => !known.has(h.id))));
+  const byId = new Map(merged.habits.map((h) => [h.id, new Set([SKIP, ...h.options.map((o) => o.id)])]));
+  for (const [day, row] of Object.entries(incoming.answers)) {
+    for (const [id, a] of Object.entries(row)) {
+      if (!merged.answers[day]?.[id] && byId.get(id)?.has(a)) setAnswer(merged, day, id, a);
+    }
+  }
+  return merged;
 }
