@@ -141,3 +141,4 @@ dialog { border: 0; color: var(--ink); background: var(--bg); }
 #toast.on { opacity: 1; }
 @media (prefers-reduced-motion: reduce) { *, ::after { transition: none !important; animation: none !important; } }
 .choice.minor .tick { display: none; }
+.install { display: flex; align-items: center; gap: 14px; } .install p { flex: 1; } .install .btn { min-height: 46px; }

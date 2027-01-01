@@ -35,6 +35,10 @@ const icon = (name) => svg('svg', { viewBox: '0 0 24 24', class: 'icon', 'aria-h
 // Il grigio dei "niente" cambia col tema, così non risalta più dei giorni fatti.
 const paint = (color) => (color === PALETTE[4] ? 'var(--no)' : color);
 
+const IOS = /iPhone|iPad/.test(navigator.userAgent);
+const ANDROID = /Android/.test(navigator.userAgent);
+let installPrompt = null; // offerto da Chrome quando l'app si può installare
+
 // ---------- Dati ----------
 let state, storageBroken = false;
 function load() {
@@ -91,7 +95,10 @@ function openSheet(...kids) {
   $('sheet').scrollTop = 0;
 }
 // Ridisegna subito: l'evento "close" arriva in ritardo e lascerebbe pulsanti legati a dati vecchi.
-const closeSheet = () => { $('sheet').close(); render(); };
+let closing = false;
+const closeSheet = () => { closing = true; $('sheet').close(); render(); };
+// Il tasto Indietro di Android può chiudere il pannello senza passare da closeSheet.
+$('sheet').addEventListener('close', () => { if (!closing) render(); closing = false; });
 $('sheet').addEventListener('cancel', (e) => { e.preventDefault(); closeSheet(); });
 
 const sheetHead = (title, right, close = 'Chiudi') => h('header', { class: 'sheet-head' },
@@ -103,13 +110,11 @@ function viewToday() {
   const list = ranked(state, today);
   const todo = list.filter(({ st }) => !st.answeredToday).length;
   const worst = list.find(({ st }) => st.level === 2);
-  const ios = /iPhone|iPad/.test(navigator.userAgent);
-  const installed = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
 
   return [
     h('header', { class: 'top' }, h('p', {}, weekday(today)), h('h1', {}, longDate(today))),
     storageBroken && h('p', { class: 'note' }, 'I dati salvati non erano leggibili. Ne ho tenuto una copia e sono ripartito dagli esempi: se hai un backup, importalo da Abitudini.'),
-    ios && !installed && h('p', { class: 'note' }, 'Prima di iniziare, tocca Condividi e poi "Aggiungi alla schermata Home". L\'app sulla Home tiene i suoi dati separati da Safari.'),
+    installNote(),
     list.length > 0 && h('button', { class: `hero${todo ? '' : ' done'}`, onclick: () => checkin(today) },
       h('span', { class: 'hero-text' },
         h('strong', {}, todo ? 'Com\'è andata oggi?' : 'Check-in completato'),
@@ -132,6 +137,20 @@ function viewToday() {
       : h('div', { class: 'empty' }, h('p', {}, 'Nessuna abitudine attiva.'),
         h('button', { class: 'btn', onclick: () => go('manage') }, 'Vai alle abitudini')),
   ];
+}
+function installNote() {
+  if (navigator.standalone || matchMedia('(display-mode: standalone)').matches) return null;
+  if (IOS) return h('p', { class: 'note' }, 'Prima di iniziare, tocca Condividi e poi "Aggiungi alla schermata Home". L\'app sulla Home tiene i suoi dati separati da Safari.');
+  if (installPrompt) {
+    return h('div', { class: 'note install' }, h('p', {}, 'Installa l\'app per aprirla dalla schermata Home, anche senza rete.'),
+      h('button', { class: 'btn', onclick: async () => {
+        const prompt = installPrompt;
+        installPrompt = null; // si può usare una volta sola
+        await prompt.prompt();
+        render();
+      } }, 'Installa'));
+  }
+  return ANDROID ? h('p', { class: 'note' }, 'Per installarla, apri questa pagina in Chrome, tocca il menu con i tre puntini e scegli "Installa app" o "Aggiungi a schermata Home".') : null;
 }
 const steps = (total, done) => h('span', { class: 'steps', 'aria-hidden': 'true' },
   Array.from({ length: total }, (_, i) => h('i', { class: i < done ? 'on' : null })));
@@ -262,9 +281,10 @@ function viewManage() {
     state.habits.length > 0 && h('p', { class: 'hint' }, 'Tocca un\'abitudine per modificarla, metterla in pausa o rimuoverla.'),
     h('button', { class: 'btn wide', onclick: () => editHabit(null) }, icon('plus'), 'Nuova abitudine'),
     h('section', { class: 'card block' }, h('h2', {}, 'Promemoria serale'),
-      h('p', {}, 'Nell\'app Promemoria di iPhone crea "Check-in abitudini", imposta le 21:00 e scegli Ripeti: ogni giorno. Basta farlo una volta.')),
+      h('p', {}, ANDROID ? 'In Google Calendar crea l\'attività "Check-in abitudini", imposta le 21:00 e scegli di ripeterla ogni giorno. Basta farlo una volta.'
+        : 'Nell\'app Promemoria di iPhone crea "Check-in abitudini", imposta le 21:00 e scegli Ripeti: ogni giorno. Basta farlo una volta.')),
     h('section', { class: 'card block' }, h('h2', {}, 'Backup'),
-      h('p', {}, 'Le risposte stanno solo su questo dispositivo. Se rimuovi l\'app dalla Home le perdi, quindi ogni tanto salva una copia.'),
+      h('p', {}, 'Le risposte stanno solo su questo dispositivo. Se rimuovi l\'app o cancelli i dati del browser le perdi, quindi ogni tanto salva una copia.'),
       h('div', { class: 'row' },
         h('button', { class: 'btn quiet', onclick: exportData }, 'Esporta'),
         h('label', { class: 'btn quiet' }, 'Importa', h('input', { type: 'file', accept: '.json,application/json', class: 'hide', onchange: importData })))),
@@ -272,7 +292,7 @@ function viewManage() {
 }
 async function exportData() {
   const file = new File([JSON.stringify(state, null, 1)], `abitudini-${dayKey()}.json`, { type: 'application/json' });
-  if (/iPhone|iPad/.test(navigator.userAgent) && navigator.canShare?.({ files: [file] })) {
+  if (IOS && navigator.canShare?.({ files: [file] })) {
     try { await navigator.share({ files: [file] }); } catch (e) { if (e.name !== 'AbortError') toast('Esportazione non riuscita. Riprova.'); }
     return;
   }
@@ -386,6 +406,8 @@ function render() {
   $('tabs').replaceChildren(...Object.entries(TABS).map(([k, [label]]) =>
     h('button', { 'aria-current': k === ui.tab ? 'page' : null, onclick: () => go(k) }, icon(k), label)));
 }
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; render(); });
+addEventListener('appinstalled', () => { installPrompt = null; render(); toast('App installata.'); });
 load(); save(); render();
 
 // Se l'app resta aperta e cambia giorno, aggiorna la schermata.
