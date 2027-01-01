@@ -1,0 +1,116 @@
+// Logica pura (nessun accesso a DOM o storage), testata in test/logic.test.mjs.
+// I giorni sono stringhe locali "AAAA-MM-GG", quindi si confrontano con < e >.
+
+export const SKIP = 'skip';
+export const PALETTE = ['#8E1F7A', '#C93FA6', '#E879C4', '#F2A7C8', '#D5CEDD', '#3D7BD9', '#2E9E7A', '#E0A526', '#D9534F'];
+
+const pad = (n) => String(n).padStart(2, '0');
+export const dayKey = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const toUTC = (k) => { const [y, m, d] = k.split('-').map(Number); return Date.UTC(y, m - 1, d); };
+export const diffDays = (a, b) => Math.round((toUTC(b) - toUTC(a)) / 864e5);
+export const addDays = (k, n) => new Date(toUTC(k) + n * 864e5).toISOString().slice(0, 10);
+export const newId = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+
+export const isDone = (habit, answer) => !!habit.options.find((o) => o.id === answer)?.done;
+
+/** Stato di un'abitudine: level 0 = in pari, 1 = tocca oggi, 2 = trascurata. */
+export function status(habit, answers, today) {
+  const get = (day) => answers[day]?.[habit.id];
+  let last = null;
+  for (const day of Object.keys(answers)) {
+    if (day <= today && (!last || day > last) && isDone(habit, get(day))) last = day;
+  }
+  // Un'abitudine nuova o ripresa parte come se fosse stata fatta il giorno prima.
+  const dayZero = addDays(habit.since, -1);
+  const base = last && last > dayZero ? last : dayZero;
+
+  let skipped = 0, unanswered = 0;
+  for (let d = addDays(base, 1); d <= today; d = addDays(d, 1)) {
+    const a = get(d);
+    if (a === SKIP) skipped++;
+    else if (!a && d < today) unanswered++;
+  }
+  // I giorni "non previsto" fermano l'orologio.
+  const elapsed = Math.max(0, diffDays(base, today) - skipped);
+  const out = { last, unanswered, answeredToday: get(today) ?? null };
+
+  if (habit.freq.type === 'week') {
+    const n = habit.freq.n;
+    let count = 0, active = 0;
+    for (let i = 0; i < 7; i++) {
+      const d = addDays(today, -i);
+      const a = get(d);
+      if (isDone(habit, a)) count++;
+      if (d > dayZero && a !== SKIP) active++;
+    }
+    const expected = Math.floor((n * active) / 7);
+    const missing = expected - count;
+    const level = missing <= 0 ? 0 : missing >= 2 || elapsed > 7 ? 2 : 1;
+    return { ...out, level, count, charge: expected ? Math.min(1, count / expected) : 1, pressure: (elapsed * n) / 7 };
+  }
+  const n = habit.freq.n;
+  const level = elapsed < n ? 0 : elapsed === n ? 1 : 2;
+  return { ...out, level, charge: Math.max(0, 1 - elapsed / (2 * n)), pressure: elapsed / n };
+}
+
+/** Abitudini attive, dalla più trascurata. */
+export function ranked(state, today) {
+  return state.habits
+    .filter((h) => !h.paused)
+    .map((habit) => ({ habit, st: status(habit, state.answers, today) }))
+    .sort((a, b) => b.st.level - a.st.level || b.st.pressure - a.st.pressure);
+}
+
+export function setAnswer(state, day, habitId, value) {
+  const row = (state.answers[day] ??= {});
+  if (value) row[habitId] = value;
+  else delete row[habitId];
+  if (!Object.keys(row).length) delete state.answers[day];
+}
+
+export function initialState(today) {
+  const [deep, strong, mid, , grey] = PALETTE;
+  const opt = (label, color, done) => ({ id: newId(), label, color, done });
+  const habit = (name, question, tiny, freq, options) => ({ id: newId(), name, question, tiny, freq, options, since: today, paused: false });
+  return {
+    version: 1,
+    habits: [
+      // Questi esempi sono pubblici: tenerli generici.
+      habit('Acqua', 'Quanta acqua hai bevuto oggi?', 'un bicchiere adesso', { type: 'every', n: 1 },
+        [opt('Abbastanza', deep, true), opt('Un po\' poca', mid, false), opt('Quasi niente', grey, false)]),
+      habit('Lettura', 'Quanto hai letto oggi?', 'bastano due pagine', { type: 'every', n: 3 },
+        [opt('Più di 30 minuti', deep, true), opt('10-30 minuti', strong, true), opt('Meno di 10 minuti', mid, true), opt('Niente', grey, false)]),
+    ],
+    answers: {},
+  };
+}
+
+/** Controlla e ripulisce un backup. Lancia un errore se il file non è valido. */
+export function parseBackup(text) {
+  const bad = () => { throw new Error('backup non valido'); };
+  const isDay = (k) => /^\d{4}-\d\d-\d\d$/.test(k) && !Number.isNaN(toUTC(k)) && addDays(k, 0) === k;
+  const str = (v, max = 200) => (typeof v === 'string' ? v.slice(0, max) : bad());
+  let raw;
+  try { raw = JSON.parse(text); } catch { bad(); }
+  if (raw?.version !== 1 || !Array.isArray(raw.habits) || !raw.answers || typeof raw.answers !== 'object') bad();
+  const habits = raw.habits.map((h) => {
+    const n = h?.freq?.n;
+    const week = h?.freq?.type === 'week';
+    if (!Number.isInteger(n) || n < 1 || n > (week ? 7 : 60) || !Array.isArray(h.options) || !h.options.length || !isDay(h.since)) bad();
+    return {
+      id: str(h.id), name: str(h.name), question: str(h.question), tiny: str(h.tiny ?? ''),
+      freq: { type: week ? 'week' : 'every', n }, since: h.since, paused: !!h.paused,
+      options: h.options.map((o) => ({
+        id: str(o?.id), label: str(o.label), color: /^#[0-9a-f]{6}$/i.test(o.color) ? o.color : PALETTE[4],
+        done: !!o.done, ...(o.archived ? { archived: true } : {}),
+      })),
+    };
+  });
+  const byId = new Map(habits.map((h) => [h.id, new Set([SKIP, ...h.options.map((o) => o.id)])]));
+  const state = { version: 1, habits, answers: {} };
+  for (const [day, row] of Object.entries(raw.answers)) {
+    if (!isDay(day) || !row || typeof row !== 'object') bad();
+    for (const [id, a] of Object.entries(row)) if (byId.get(id)?.has(a)) setAnswer(state, day, id, a);
+  }
+  return state;
+}
