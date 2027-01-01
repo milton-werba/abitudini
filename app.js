@@ -32,6 +32,9 @@ function svg(tag, attrs, ...kids) {
 }
 const icon = (name) => svg('svg', { viewBox: '0 0 24 24', class: 'icon', 'aria-hidden': 'true' }, svg('path', { d: ICONS[name] }));
 
+// Il grigio dei "niente" cambia col tema, così non risalta più dei giorni fatti.
+const paint = (color) => (color === PALETTE[4] ? 'var(--no)' : color);
+
 // ---------- Dati ----------
 let state, storageBroken = false;
 function load() {
@@ -143,7 +146,7 @@ function ring(st, today) {
 const week = (habit, today) => h('span', { class: 'week', 'aria-hidden': 'true' }, [6, 5, 4, 3, 2, 1, 0].map((n) => {
   const a = state.answers[addDays(today, -n)]?.[habit.id];
   const o = habit.options.find((y) => y.id === a);
-  return h('i', { class: `dot${o ? ' on' : a === SKIP ? ' skip' : ''}`, vars: o && { '--o': o.color } });
+  return h('i', { class: `dot${o ? ' on' : a === SKIP ? ' skip' : ''}`, vars: o && { '--o': paint(o.color) } });
 }));
 
 // ---------- Check-in ----------
@@ -163,7 +166,7 @@ function checkin(day, index) {
         h('ul', { class: 'card recap' }, habits.map((x, i) => {
           const o = x.options.find((y) => y.id === state.answers[day]?.[x.id]);
           return h('li', {}, h('button', { onclick: () => checkin(day, i) },
-            h('i', { class: `dot${o ? ' on' : state.answers[day]?.[x.id] === SKIP ? ' skip' : ''}`, vars: o && { '--o': o.color } }), h('span', {}, x.name),
+            h('i', { class: `dot${o ? ' on' : state.answers[day]?.[x.id] === SKIP ? ' skip' : ''}`, vars: o && { '--o': paint(o.color) } }), h('span', {}, x.name),
             h('strong', {}, o ? o.label : state.answers[day]?.[x.id] === SKIP ? 'Non previsto' : 'Senza risposta')));
         }))),
       h('button', { class: 'btn wide', onclick: closeSheet }, 'Vedi come stai andando'));
@@ -191,7 +194,7 @@ function choices(habit, day, then) {
     },
   }, mark, h('span', {}, label), h('span', { class: 'tick' }, icon('check')));
   box.append(
-    ...habit.options.filter((o) => !o.archived || o.id === current).map((o) => choice(o.id, o.label, h('i', { class: 'dot on', vars: { '--o': o.color } }))),
+    ...habit.options.filter((o) => !o.archived || o.id === current).map((o) => choice(o.id, o.label, h('i', { class: 'dot on', vars: { '--o': paint(o.color) } }))),
     choice(SKIP, 'Non previsto (riposo, malattia)', h('i', { class: 'dot skip' }), 'minor'));
   return box;
 }
@@ -217,7 +220,7 @@ function viewHistory() {
       const label = o ? o.label : a === SKIP ? 'non previsto' : 'senza risposta';
       cells.push(h('button', {
         class: `cell${o ? ' on' : a === SKIP ? ' skip' : ''}${k === today ? ' today' : ''}`,
-        vars: o && { '--o': o.color }, disabled: k > today, 'aria-label': `${longDate(k)}: ${label}`,
+        vars: o && { '--o': paint(o.color) }, disabled: k > today, 'aria-label': `${longDate(k)}: ${label}`,
         onclick: () => editDay(habit, k),
       }));
     }
@@ -238,7 +241,7 @@ function viewHistory() {
     h('div', { class: 'grid' }, cells),
     h('p', { class: 'hint' }, 'Tocca un giorno per correggerlo.')),
     h('ul', { class: 'card legend' },
-      habit.options.filter((o) => !o.archived || counts[o.id]).map((o) => h('li', {}, h('i', { class: 'dot on', vars: { '--o': o.color } }), h('span', {}, o.label), h('strong', {}, String(counts[o.id] ?? 0)))),
+      habit.options.filter((o) => !o.archived || counts[o.id]).map((o) => h('li', {}, h('i', { class: 'dot on', vars: { '--o': paint(o.color) } }), h('span', {}, o.label), h('strong', {}, String(counts[o.id] ?? 0)))),
       h('li', {}, h('i', { class: 'dot skip' }), h('span', {}, 'Non previsto'), h('strong', {}, String(counts[SKIP] ?? 0))),
       h('li', {}, h('i', { class: 'dot' }), h('span', {}, 'Senza risposta'))),
   ];
@@ -255,7 +258,7 @@ function viewManage() {
     h('header', { class: 'top' }, h('h1', {}, 'Abitudini')),
     h('ul', { class: 'card manage' }, state.habits.map((x) => h('li', {},
       h('button', { onclick: () => editHabit(x) }, h('span', { class: 'manage-main' }, h('strong', {}, x.name), h('span', { class: 'sub' }, x.paused ? 'In pausa' : freqText(x.freq))),
-        h('span', { class: 'week', 'aria-hidden': 'true' }, x.options.filter((o) => !o.archived).map((o) => h('i', { class: 'dot on', vars: { '--o': o.color } }))), icon('next'))))),
+        h('span', { class: 'week', 'aria-hidden': 'true' }, x.options.filter((o) => !o.archived).map((o) => h('i', { class: 'dot on', vars: { '--o': paint(o.color) } }))), icon('next'))))),
     state.habits.length > 0 && h('p', { class: 'hint' }, 'Tocca un\'abitudine per modificarla, metterla in pausa o rimuoverla.'),
     h('button', { class: 'btn wide', onclick: () => editHabit(null) }, icon('plus'), 'Nuova abitudine'),
     h('section', { class: 'card block' }, h('h2', {}, 'Promemoria serale'),
@@ -318,11 +321,11 @@ function editHabit(original) {
     const live = draft.options.filter((o) => !o.archived);
     optBox.replaceChildren(...live.map((o) => h('div', { class: 'opt' },
       h('div', { class: 'opt-main' },
-        h('button', { class: 'swatch', vars: { '--o': o.color }, 'aria-label': `Cambia colore di ${o.label || 'questa risposta'}`, 'aria-expanded': String(openColor === o.id), onclick: () => { openColor = openColor === o.id ? null : o.id; drawOpts(); } }),
+        h('button', { class: 'swatch', vars: { '--o': paint(o.color) }, 'aria-label': `Cambia colore di ${o.label || 'questa risposta'}`, 'aria-expanded': String(openColor === o.id), onclick: () => { openColor = openColor === o.id ? null : o.id; drawOpts(); } }),
         h('input', { value: o.label, placeholder: 'Risposta', 'aria-label': 'Testo della risposta', maxlength: 60, oninput: (e) => { o.label = e.target.value; } }),
         live.length > 2 && h('button', { class: 'link', 'aria-label': `Togli ${o.label || 'questa risposta'}`, onclick: () => removeOpt(o) }, 'Togli')),
       openColor === o.id && h('div', { class: 'swatches' }, PALETTE.map((c, i) =>
-        h('button', { class: 'swatch', vars: { '--o': c }, 'aria-label': `Colore ${i + 1}`, 'aria-pressed': String(c === o.color), onclick: () => { o.color = c; openColor = null; drawOpts(); } }))),
+        h('button', { class: 'swatch', vars: { '--o': paint(c) }, 'aria-label': `Colore ${i + 1}`, 'aria-pressed': String(c === o.color), onclick: () => { o.color = c; openColor = null; drawOpts(); } }))),
       h('label', { class: 'check' }, h('span', {}, 'Conta come fatto'), h('input', { type: 'checkbox', role: 'switch', checked: o.done, onchange: (e) => { o.done = e.target.checked; } })))));
     if (live.length < 8) optBox.append(h('button', { class: 'link', onclick: () => {
       draft.options.push({ id: newId(), label: '', color: PALETTE.find((c) => !live.some((o) => o.color === c)) ?? PALETTE[4], done: false });

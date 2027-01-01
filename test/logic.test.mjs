@@ -48,3 +48,8 @@ test('backup: andata e ritorno, file rovinati', () => {
   for (const bad of ['', '{}', 'null', '{"version":1,"habits":[{}],"answers":{}}', '{"version":1,"habits":[],"answers":{"x":{}}}'])
     assert.throws(() => parseBackup(bad));
 });
+test('i colori della prima versione diventano verdi', () => {
+  const s = initialState(T);
+  s.habits[0].options[0].color = '#8E1F7A';
+  assert.equal(parseBackup(JSON.stringify(s)).habits[0].options[0].color, '#1F6B4C');
+});

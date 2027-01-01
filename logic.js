@@ -2,7 +2,9 @@
 // I giorni sono stringhe locali "AAAA-MM-GG", quindi si confrontano con < e >.
 
 export const SKIP = 'skip';
-export const PALETTE = ['#8E1F7A', '#C93FA6', '#E879C4', '#F2A7C8', '#D5CEDD', '#3D7BD9', '#2E9E7A', '#E0A526', '#D9534F'];
+export const PALETTE = ['#1F6B4C', '#35966B', '#82C9A0', '#C2E5CC', '#D5DDD8', '#3D7BD9', '#B93398', '#E0A526', '#D9534F'];
+// Colori della prima versione (magenta), convertiti quando si leggono dati salvati.
+const OLD_COLORS = { '#8E1F7A': 0, '#C93FA6': 1, '#E879C4': 2, '#F2A7C8': 3, '#D5CEDD': 4 };
 
 const pad = (n) => String(n).padStart(2, '0');
 export const dayKey = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -101,7 +103,7 @@ export function parseBackup(text) {
       id: str(h.id), name: str(h.name), question: str(h.question), tiny: str(h.tiny ?? ''),
       freq: { type: week ? 'week' : 'every', n }, since: h.since, paused: !!h.paused,
       options: h.options.map((o) => ({
-        id: str(o?.id), label: str(o.label), color: /^#[0-9a-f]{6}$/i.test(o.color) ? o.color : PALETTE[4],
+        id: str(o?.id), label: str(o.label), color: PALETTE[OLD_COLORS[o.color]] ?? (/^#[0-9a-f]{6}$/i.test(o.color) ? o.color : PALETTE[4]),
         done: !!o.done, ...(o.archived ? { archived: true } : {}),
       })),
     };
